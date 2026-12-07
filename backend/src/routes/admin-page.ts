@@ -26,6 +26,7 @@ input,textarea,select{width:100%;padding:9px 11px;border:1px solid var(--border)
 textarea{min-height:120px;resize:vertical}
 #login{max-width:380px;margin:12vh auto}#err{color:var(--bad);min-height:1.4em}
 h3{margin:0 0 12px}.scroll{overflow-x:auto}.pre{white-space:pre-wrap}
+.badge{display:inline-block;margin-left:6px;min-width:18px;padding:0 6px;border-radius:99px;background:var(--bad);color:#fff;font-size:12px;font-weight:600;text-align:center}.badge:empty{display:none}
 </style></head><body>
 <div id="login" class="card" hidden>
   <b style="color:var(--accent)">${escapeHtml(serverName)}</b><h2 style="margin:6px 0 14px">Вход в админку</h2>
@@ -35,7 +36,7 @@ h3{margin:0 0 12px}.scroll{overflow-x:auto}.pre{white-space:pre-wrap}
 </div>
 <div id="app" hidden>
 <header><b>${escapeHtml(serverName)}</b>
-<nav id="tabs"><button data-t="pending">Заявки</button><button data-t="users">Игроки</button><button data-t="news">Новости</button><button data-t="audit">Журнал</button></nav>
+<nav id="tabs"><button data-t="pending">На рассмотрении<span class="badge" id="badge"></span></button><button data-t="users">Игроки</button><button data-t="news">Новости</button><button data-t="audit">Журнал</button></nav>
 <span class="sp"></span><span class="muted" id="me"></span><button class="a" id="logout">Выйти</button></header>
 <main id="view"></main></div>
 <script>
@@ -69,6 +70,29 @@ h3{margin:0 0 12px}.scroll{overflow-x:auto}.pre{white-space:pre-wrap}
   });
   $('#logout').addEventListener('click', async () => { try { await api('POST', '/logout'); } catch {} logout(); });
   $('#tabs').addEventListener('click', (e) => { const t = e.target.dataset.t; if (t) { tab = t; render(); } });
+
+  // Everything an admin still has to decide on: new accounts and (re)submitted backstories.
+  const waitingAccounts = (all) => all.filter((u) => u.status === 'pending_approval');
+  const waitingBackstories = (all) => all.filter((u) => u.status === 'active' && !u.isAdmin && u.backstoryStatus === 'pending');
+  function showCount(all) {
+    const n = waitingAccounts(all).length + waitingBackstories(all).length;
+    $('#badge').textContent = n || '';
+    document.title = (n ? '(' + n + ') ' : '') + 'Админка';
+  }
+  // Keeps the counter fresh without re-rendering, so nothing typed on the page is lost.
+  setInterval(() => { if (token) api('GET', '/users').then(showCount).catch(() => {}); }, 60000);
+
+  function backstoryCard(u) {
+    const pics = el('div', {});
+    for (const id of u.images) thumb(id).then((i) => pics.append(i));
+    return el('div', { class: 'card' },
+      el('h3', { textContent: u.username }),
+      el('div', { class: 'muted', textContent: u.email + (u.discordId ? ' · Discord: ' + u.discordId : '') }),
+      el('p', { class: 'pre', textContent: u.backstory }), pics,
+      el('div', { class: 'acts' },
+        el('button', { class: 'a p', textContent: 'Одобрить квенту', onclick: () => review(u, 'approve') }),
+        el('button', { class: 'a d', textContent: 'Отклонить квенту', onclick: () => review(u, 'reject') })));
+  }
 
   function start(name) { $('#login').hidden = true; $('#app').hidden = false; $('#me').textContent = name; render(); }
 
@@ -125,13 +149,17 @@ h3{margin:0 0 12px}.scroll{overflow-x:auto}.pre{white-space:pre-wrap}
     for (const b of document.querySelectorAll('#tabs button')) b.classList.toggle('on', b.dataset.t === tab);
     const view = $('#view'); view.replaceChildren(el('p', { class: 'muted', textContent: 'Загрузка…' }));
     try {
+      const all = await api('GET', '/users');
+      showCount(all);
       if (tab === 'pending' || tab === 'users') {
-        const all = await api('GET', '/users');
         if (tab === 'pending') {
-          const waiting = all.filter((u) => u.status === 'pending_approval');
+          const waiting = waitingAccounts(all);
+          const quests = waitingBackstories(all);
           const noMail = all.filter((u) => u.status === 'pending_email');
           view.replaceChildren(
-            el('div', { class: 'card' }, el('h3', { textContent: 'Ждут одобрения (' + waiting.length + ')' }), usersTable(waiting, 'Новых заявок нет.')),
+            el('div', { class: 'card' }, el('h3', { textContent: 'Новые аккаунты (' + waiting.length + ')' }), usersTable(waiting, 'Новых заявок нет.')),
+            el('h3', { textContent: 'Квенты на проверке (' + quests.length + ')' }),
+            ...(quests.length ? quests.map(backstoryCard) : [el('div', { class: 'card muted', textContent: 'Квент на проверке нет.' })]),
             el('div', { class: 'card' }, el('h3', { textContent: 'Не подтвердили почту (' + noMail.length + ')' }), usersTable(noMail, 'Таких нет.')));
         } else {
           view.replaceChildren(el('div', { class: 'card' }, el('h3', { textContent: 'Все игроки (' + all.length + ')' }), usersTable(all, 'Пока никого.')));
