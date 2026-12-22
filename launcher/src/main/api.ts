@@ -94,6 +94,10 @@ export class ApiClient {
     return this.request<void>('POST', '/launcher/resend-verification', { body: { login } });
   }
 
+  requestActivation(login: string, password: string) {
+    return this.request<void>('POST', '/launcher/request-activation', { body: { login, password } });
+  }
+
   forgotPassword(login: string) {
     return this.request<void>('POST', '/launcher/forgot-password', { body: { login } });
   }

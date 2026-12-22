@@ -114,6 +114,7 @@ export interface LauncherApi {
   register(username: string, email: string, password: string): Promise<RegisterResult>;
   resendVerification(login: string): Promise<void>;
   forgotPassword(login: string): Promise<void>;
+  requestActivation(login: string, password: string): Promise<void>;
   me(): Promise<Me>;
   changePassword(oldPassword: string, newPassword: string): Promise<void>;
   uploadSkin(pngBase64: string, model: 'classic' | 'slim'): Promise<Me>;

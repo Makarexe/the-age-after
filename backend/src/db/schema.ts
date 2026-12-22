@@ -28,6 +28,7 @@ export const userStatus = pgEnum('user_status', [
   'active',
   'rejected',
   'banned',
+  'deactivated',
 ]);
 export type UserStatus = (typeof userStatus.enumValues)[number];
 
@@ -70,6 +71,10 @@ export const users = pgTable(
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     emailVerifiedAt: timestamp('email_verified_at', { withTimezone: true }),
     approvedAt: timestamp('approved_at', { withTimezone: true }),
+    /** Last time the player entered the game server. */
+    lastSeenAt: timestamp('last_seen_at', { withTimezone: true }),
+    /** Set while a deactivated player waits for an admin to let them back in. */
+    reactivationRequestedAt: timestamp('reactivation_requested_at', { withTimezone: true }),
   },
   (t) => [
     uniqueIndex('users_username_lower_idx').on(sql`lower(${t.username})`),

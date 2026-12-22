@@ -1,5 +1,6 @@
 import { desc, eq, sql } from 'drizzle-orm';
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
+import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import type { AppContext } from '../context.js';
 import { auditLog, backstoryImages, news, users, type User, type UserStatus } from '../db/schema.js';
@@ -9,7 +10,15 @@ import { parse } from '../lib/validate.js';
 import { approvedMail } from '../services/mails.js';
 import { verifyPassword } from '../services/passwords.js';
 import { sendSafely } from '../services/registration.js';
-import { createEmailToken, findSession, issueAccessToken, revokeAllTokens, revokeToken } from '../services/tokens.js';
+import {
+  ADMIN_CLIENT_TOKEN,
+  ADMIN_TOKEN_TTL_MS,
+  createEmailToken,
+  findSession,
+  issueAccessToken,
+  revokeAllTokens,
+  revokeToken,
+} from '../services/tokens.js';
 import { findUserById, findUserByLogin } from '../services/users.js';
 import { adminPage } from './admin-page.js';
 import { backstorySchema, discordSchema } from './launcher.js';
@@ -23,15 +32,17 @@ const newsBody = z.object({
 
 const reviewBody = z.object({ decision: z.enum(['approve', 'reject']), reason: z.string().trim().max(500).optional() });
 
-type Action = 'approve' | 'reject' | 'ban' | 'unban' | 'delete';
+type Action = 'approve' | 'reject' | 'ban' | 'unban' | 'delete' | 'deactivate' | 'activate';
 
 /** Which statuses each action may start from. */
 const ALLOWED_FROM: Record<Action, UserStatus[]> = {
   approve: ['pending_email', 'pending_approval', 'rejected'],
   reject: ['pending_email', 'pending_approval'],
-  ban: ['pending_email', 'pending_approval', 'active', 'rejected'],
+  ban: ['pending_email', 'pending_approval', 'active', 'rejected', 'deactivated'],
   unban: ['banned'],
   delete: ['pending_email', 'pending_approval', 'rejected'],
+  deactivate: ['active'],
+  activate: ['deactivated'],
 };
 
 function userRow(u: User, images: number[] = []) {
@@ -50,17 +61,35 @@ function userRow(u: User, images: number[] = []) {
     createdAt: u.createdAt.toISOString(),
     emailVerifiedAt: u.emailVerifiedAt?.toISOString() ?? null,
     approvedAt: u.approvedAt?.toISOString() ?? null,
+    lastSeenAt: u.lastSeenAt?.toISOString() ?? null,
+    reactivationRequestedAt: u.reactivationRequestedAt?.toISOString() ?? null,
   };
 }
+
+const COOKIE = 'admin_session';
+const bearerToken = (req: FastifyRequest) => req.headers.authorization?.match(/^Bearer\s+(.+)$/i)?.[1];
+const cookieToken = (req: FastifyRequest) => req.headers.cookie?.match(/(?:^|;\s*)admin_session=([\w-]+)/)?.[1];
 
 export function adminRoutes(ctx: AppContext): FastifyPluginAsync {
   const { db, config } = ctx;
 
-  async function requireAdmin(req: FastifyRequest) {
-    const token = req.headers.authorization?.match(/^Bearer\s+(.+)$/i)?.[1];
+  /** HttpOnly: page scripts can't read the session. SameSite=Strict: other sites can't use it. */
+  const sessionCookie = (value: string, maxAgeSeconds: number) =>
+    `${COOKIE}=${value}; Path=/admin; Max-Age=${maxAgeSeconds}; HttpOnly; SameSite=Strict` +
+    (config.publicUrl.startsWith('https:') ? '; Secure' : '');
+
+  async function adminSession(token: string | undefined) {
     const session = token ? await findSession(db, token) : null;
     if (!session) throw unauthorized();
-    if (!session.user.isAdmin) throw forbidden('Нужны права администратора.');
+    if (!session.user.isAdmin || session.clientToken !== ADMIN_CLIENT_TOKEN) throw forbidden('Нужны права администратора.');
+    return session;
+  }
+
+  async function requireAdmin(req: FastifyRequest) {
+    const bearer = bearerToken(req);
+    const session = await adminSession(bearer ?? cookieToken(req));
+    // CSRF, on top of SameSite: another origin can't add a custom header without CORS, which we don't allow.
+    if (!bearer && req.method !== 'GET' && req.headers['x-admin'] !== '1') throw forbidden('Запрос отклонён.');
     return session;
   }
 
@@ -74,29 +103,40 @@ export function adminRoutes(ctx: AppContext): FastifyPluginAsync {
   }
 
   return async (app) => {
-    app.get('/admin', async (_req, reply) => {
+    // Fail closed: a new admin route is protected even if its handler forgets to check.
+    app.addHook('onRequest', async (req) => {
+      const url = req.routeOptions.url;
+      if (url?.startsWith('/admin/api/') && url !== '/admin/api/login') await requireAdmin(req);
+    });
+
+    app.get('/admin', async (req, reply) => {
+      // Anonymous visitors get the login form only: none of the panel's markup or scripts.
+      const session = await adminSession(cookieToken(req)).catch(() => null);
+      const nonce = randomBytes(16).toString('base64');
       return reply
         .header('Content-Type', 'text/html; charset=utf-8')
         .header('Cache-Control', 'no-store')
-        .header('X-Frame-Options', 'DENY')
-        .header('Referrer-Policy', 'no-referrer')
-        .send(adminPage(config.serverName));
+        .header(
+          'Content-Security-Policy',
+          `default-src 'none'; script-src 'nonce-${nonce}'; style-src 'unsafe-inline'; img-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'`,
+        )
+        .send(adminPage(config.serverName, nonce, session?.user.username));
     });
 
-    app.post('/admin/api/login', { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } }, async (req) => {
+    app.post('/admin/api/login', { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } }, async (req, reply) => {
       const body = parse(loginBody, req.body);
       const user = await findUserByLogin(db, body.login);
       if (!user || !(await verifyPassword(user.passwordHash, body.password))) throw forbidden(INVALID_CREDENTIALS);
       if (!user.isAdmin || user.status !== 'active') throw forbidden('Нужны права администратора.');
-      const token = await issueAccessToken(db, user.id, 'admin-panel');
-      return { token, username: user.username };
+      const token = await issueAccessToken(db, user.id, ADMIN_CLIENT_TOKEN);
+      reply.header('Set-Cookie', sessionCookie(token, ADMIN_TOKEN_TTL_MS / 1000));
+      return { username: user.username };
     });
 
     app.post('/admin/api/logout', async (req, reply) => {
       await requireAdmin(req);
-      const token = req.headers.authorization!.match(/^Bearer\s+(.+)$/i)![1]!;
-      await revokeToken(db, token);
-      return reply.status(204).send();
+      await revokeToken(db, (bearerToken(req) ?? cookieToken(req))!);
+      return reply.header('Set-Cookie', sessionCookie('', 0)).status(204).send();
     });
 
     app.get('/admin/api/me', async (req) => {
@@ -123,6 +163,8 @@ export function adminRoutes(ctx: AppContext): FastifyPluginAsync {
         throw badRequest('Это действие недоступно для аккаунта в текущем статусе.');
       }
       if (target.id === admin.id) throw badRequest('Нельзя применить это к своему аккаунту.');
+      // Admins are managed on the server itself (make-admin), so one stolen admin account can't remove the rest.
+      if (target.isAdmin) throw badRequest('Это действие нельзя применить к администратору.');
 
       if (act === 'delete') {
         await audit(admin.id, 'delete', target, { email: target.email, status: target.status });
@@ -132,13 +174,15 @@ export function adminRoutes(ctx: AppContext): FastifyPluginAsync {
 
       const now = new Date();
       const patch: Partial<typeof users.$inferInsert> =
-        act === 'approve' || act === 'unban'
+        act === 'approve' || act === 'unban' || act === 'activate'
           ? { status: 'active', statusReason: null, ...(act === 'approve' ? { approvedAt: now } : {}) }
-          : { status: act === 'ban' ? 'banned' : 'rejected', statusReason: reason || null };
+          : { status: act === 'ban' ? 'banned' : act === 'reject' ? 'rejected' : 'deactivated', statusReason: reason || null };
+      // A request answers one deactivation only.
+      patch.reactivationRequestedAt = null;
       const [updated] = await db.update(users).set(patch).where(eq(users.id, target.id)).returning();
-      if (act === 'ban' || act === 'reject') await revokeAllTokens(db, target.id);
+      if (act === 'ban' || act === 'reject' || act === 'deactivate') await revokeAllTokens(db, target.id);
       await audit(admin.id, act, target, reason ? { reason } : {});
-      if (act === 'approve') void sendSafely(ctx, req.log, approvedMail(config, target.email, target.username));
+      if (act === 'approve' || act === 'activate') void sendSafely(ctx, req.log, approvedMail(config, target.email, target.username));
       return userRow(updated!);
     });
 
@@ -167,6 +211,8 @@ export function adminRoutes(ctx: AppContext): FastifyPluginAsync {
       const { user: admin } = await requireAdmin(req);
       const target = await findUserById(db, (req.params as { id: string }).id);
       if (!target) throw notFound('Пользователь не найден.');
+      // The link sets a new password, so for another admin it would be a takeover.
+      if (target.isAdmin && target.id !== admin.id) throw forbidden('Пароль другого администратора сбросить нельзя.');
       const token = await createEmailToken(db, target.id, 'reset');
       await audit(admin.id, 'reset_link', target);
       return { url: `${config.publicUrl}/reset?token=${token}` };

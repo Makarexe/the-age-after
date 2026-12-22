@@ -16,7 +16,7 @@ const storedKey = config.signingPrivateKey ? undefined : await loadOrCreateSigni
 const signer = createSigner(config.signingPrivateKey ?? storedKey!.pem);
 
 // The logger only exists after the app is built, so the mailer gets it lazily.
-const mailer = config.smtp ? createSmtpMailer(config.smtp) : createLogMailer(() => app.log);
+const mailer = config.smtp ? createSmtpMailer(config.smtp) : createLogMailer(() => app.log, config.production);
 
 const app = await buildApp({ config, db, signer, mailer, logger });
 if (storedKey) {

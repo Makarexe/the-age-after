@@ -125,6 +125,7 @@ function main() {
     register: (username: string, email: string, password: string) => api.register(username, email, password),
     resendVerification: (login: string) => api.resendVerification(login),
     forgotPassword: (login: string) => api.forgotPassword(login),
+    requestActivation: (login: string, password: string) => api.requestActivation(String(login), String(password)),
     me: () => authed((t) => api.me(t)),
     changePassword: (oldPassword: string, newPassword: string) =>
       authed((t) => api.changePassword(t, oldPassword, newPassword)),

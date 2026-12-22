@@ -52,12 +52,16 @@ function LoginForm({ onLogin, onMode }: { onLogin: (p: Profile) => void; onMode:
   const [login, setLogin] = useState('');
   const [password, setPassword] = useState('');
   const [resent, setResent] = useState(false);
+  const [requested, setRequested] = useState(false);
   const { busy, error, run } = useSubmit();
+  const activation = useSubmit();
   const submit = (e: FormEvent) => {
     e.preventDefault();
+    setRequested(false);
     void run(async () => onLogin(await api.login(login.trim(), password)));
   };
   const needsEmail = /почту/i.test(error);
+  const deactivated = /деактивирован/i.test(error);
   return (
     <form className="auth-form" onSubmit={submit}>
       <h1>Вход</h1>
@@ -74,6 +78,22 @@ function LoginForm({ onLogin, onMode }: { onLogin: (p: Profile) => void; onMode:
           {resent ? 'Письмо отправлено ещё раз' : 'Отправить письмо ещё раз'}
         </button>
       )}
+      {deactivated && (
+        <button
+          type="button"
+          className="btn"
+          disabled={requested || activation.busy}
+          onClick={() =>
+            void activation.run(async () => {
+              await api.requestActivation(login.trim(), password);
+              setRequested(true);
+            })
+          }
+        >
+          {requested ? 'Заявка отправлена администратору' : 'Запросить активацию аккаунта'}
+        </button>
+      )}
+      {activation.error && <p className="form-error">{activation.error}</p>}
       <button className="btn btn-primary" disabled={busy}>
         {busy ? 'Входим…' : 'Войти'}
       </button>

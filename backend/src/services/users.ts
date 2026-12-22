@@ -47,6 +47,7 @@ export const STATUS_MESSAGES: Record<User['status'], string> = {
   active: '',
   rejected: 'Заявка на регистрацию отклонена.',
   banned: 'Аккаунт заблокирован.',
+  deactivated: 'Аккаунт деактивирован. Чтобы вернуться, нажмите «Запросить активацию аккаунта» на экране входа в лаунчер.',
 };
 
 /** Makes the listed nicknames active admins; returns the names that changed. */
