@@ -1,6 +1,7 @@
 import nodemailer from 'nodemailer';
 import type { FastifyBaseLogger } from 'fastify';
 import type { SmtpConfig } from '../config.js';
+import { redactTokens } from './html.js';
 
 export interface Mail {
   to: string;
@@ -29,11 +30,11 @@ export function createSmtpMailer(smtp: SmtpConfig): Mailer {
   };
 }
 
-export function createLogMailer(getLog: () => Pick<FastifyBaseLogger, 'info'>): Mailer {
+export function createLogMailer(getLog: () => Pick<FastifyBaseLogger, 'info'>, redact = false): Mailer {
   return {
     configured: false,
     async send(mail) {
-      getLog().info({ mail }, 'SMTP не настроен, письмо не отправлено');
+      getLog().info({ mail: redact ? { ...mail, text: redactTokens(mail.text) } : mail }, 'SMTP не настроен, письмо не отправлено');
     },
   };
 }

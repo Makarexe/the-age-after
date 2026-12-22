@@ -7,6 +7,10 @@ import { randomToken, sha256Hex, undashed } from '../lib/crypto.js';
 export const ACCESS_TOKEN_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const MAX_TOKENS_PER_USER = 10;
 
+/** Marks admin-panel sessions. Only /admin/api/login may mint them: game and launcher tokens never open the panel. */
+export const ADMIN_CLIENT_TOKEN = 'admin-panel';
+export const ADMIN_TOKEN_TTL_MS = 12 * 60 * 60 * 1000;
+
 export const EMAIL_TOKEN_TTL_MS: Record<EmailTokenPurpose, number> = {
   verify: 24 * 60 * 60 * 1000,
   reset: 60 * 60 * 1000,
@@ -22,7 +26,7 @@ export async function issueAccessToken(db: DB, userId: string, clientToken: stri
     tokenHash: sha256Hex(token),
     clientToken,
     userId,
-    expiresAt: new Date(Date.now() + ACCESS_TOKEN_TTL_MS),
+    expiresAt: new Date(Date.now() + (clientToken === ADMIN_CLIENT_TOKEN ? ADMIN_TOKEN_TTL_MS : ACCESS_TOKEN_TTL_MS)),
   });
   // Keep only the newest tokens: old launchers/devices get logged out.
   const rows = await db

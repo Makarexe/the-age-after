@@ -2,7 +2,7 @@ import { and, desc, eq, isNull } from 'drizzle-orm';
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { AppContext } from '../context.js';
-import { news, skins, users, type User } from '../db/schema.js';
+import { emailTokens, news, skins, users, type User } from '../db/schema.js';
 import { addImage, deleteImage, imageList, resubmit } from '../services/backstory.js';
 import { offlineUuid, sha256Hex, undashed } from '../lib/crypto.js';
 import { badRequest, conflict, forbidden, INVALID_CREDENTIALS, notFound, unauthorized } from '../lib/errors.js';
@@ -16,6 +16,8 @@ import { consumeEmailToken, createEmailToken, findSession, revokeAllTokens } fro
 import { findUserByLogin, isUniqueViolation } from '../services/users.js';
 
 const MAX_SKIN_BYTES = 64 * 1024;
+/** Uploads are stored in the database: don't let one client fill it. */
+const UPLOAD_LIMIT = { rateLimit: { max: 30, timeWindow: '10 minutes' } };
 
 export const usernameSchema = z
   .string({ error: 'Укажите ник.' })
@@ -107,6 +109,10 @@ export function launcherRoutes(ctx: AppContext): FastifyPluginAsync {
 
         // Nicknames from ADMIN_USERNAMES skip email and approval: that's how the first admin appears.
         const bootstrapAdmin = config.adminUsernames.includes(body.username.toLowerCase());
+        // Only while there is no admin at all: later nobody can claim a listed nickname by registering it.
+        if (bootstrapAdmin && (await db.select({ id: users.id }).from(users).where(eq(users.isAdmin, true)).limit(1)).length) {
+          throw conflict('Этот ник уже занят.');
+        }
         let user: User;
         try {
           [user] = (await db
@@ -209,6 +215,8 @@ export function launcherRoutes(ctx: AppContext): FastifyPluginAsync {
           .set({ passwordHash: await hashPassword(body.newPassword) })
           .where(eq(users.id, session.user.id));
         await revokeAllTokens(db, session.user.id, session.tokenHash);
+        // A reset link sent before the change must not override the new password.
+        await db.delete(emailTokens).where(and(eq(emailTokens.userId, session.user.id), eq(emailTokens.purpose, 'reset')));
         return reply.status(204).send();
       },
     );
@@ -229,7 +237,7 @@ export function launcherRoutes(ctx: AppContext): FastifyPluginAsync {
     });
 
     // Base64 in JSON: 2 MB of image is ~2.7 MB of text, above the app-wide body limit.
-    app.post('/backstory/images', { bodyLimit: 3 * 1024 * 1024 }, async (req) => {
+    app.post('/backstory/images', { bodyLimit: 3 * 1024 * 1024, config: UPLOAD_LIMIT }, async (req) => {
       const session = await requireSession(req);
       const { data } = parse(imageBody, req.body);
       await addImage(db, session.user, data);
@@ -243,7 +251,7 @@ export function launcherRoutes(ctx: AppContext): FastifyPluginAsync {
       return meFull(await resubmit(db, session.user));
     });
 
-    app.post('/skin', async (req) => {
+    app.post('/skin', { config: UPLOAD_LIMIT }, async (req) => {
       const session = await requireSession(req);
       const body = parse(skinBody, req.body);
       if (body.png === undefined) {

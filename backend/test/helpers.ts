@@ -80,6 +80,11 @@ export async function register(app: FastifyInstance, username: string, password 
 }
 
 /** Creates an active admin straight in the DB (what make-admin does). */
+/** The admin session token from the login response's HttpOnly cookie. */
+export function adminCookie(res: { headers: Record<string, unknown> }): string {
+  return String(res.headers['set-cookie']).match(/admin_session=([\w-]+)/)![1]!;
+}
+
 export async function createAdmin(t: TestApp, username = 'Admin', password = 'adminpass123') {
   await register(t.app, username, password);
   await t.db
@@ -87,7 +92,7 @@ export async function createAdmin(t: TestApp, username = 'Admin', password = 'ad
     .set({ isAdmin: true, status: 'active' })
     .where(eq(schema.users.username, username));
   const res = await t.app.inject({ method: 'POST', url: '/admin/api/login', payload: { login: username, password } });
-  return res.json().token as string;
+  return adminCookie(res);
 }
 
 /** Registers and activates a player via the admin API; returns nothing, use authenticate after. */

@@ -1,3 +1,8 @@
+/** One-time tokens from mailed links must not end up in logs. */
+export function redactTokens(s: string): string {
+  return s.replace(/([?&]token=)[^&\s]+/g, '$1[redacted]');
+}
+
 export function escapeHtml(s: string): string {
   return s
     .replace(/&/g, '&amp;')

@@ -11,6 +11,7 @@ import { verifyPassword } from '../services/passwords.js';
 import { fullProfile, shortProfile } from '../services/profile.js';
 import { issueProfileKeyPair } from '../services/profile-keys.js';
 import {
+  ADMIN_CLIENT_TOKEN,
   findSession,
   issueAccessToken,
   newClientToken,
@@ -94,7 +95,8 @@ export function yggdrasilRoutes(ctx: AppContext): FastifyPluginAsync {
     app.post('/authserver/authenticate', { config: STRICT_LIMIT }, async (req) => {
       const body = parse(authenticateBody, req.body);
       const user = await checkCredentials(ctx, body.username, body.password);
-      const clientToken = body.clientToken ?? newClientToken();
+      const clientToken =
+        body.clientToken && body.clientToken !== ADMIN_CLIENT_TOKEN ? body.clientToken : newClientToken();
       const accessToken = await issueAccessToken(db, user.id, clientToken);
       const profile = shortProfile(user);
       return {
@@ -109,7 +111,8 @@ export function yggdrasilRoutes(ctx: AppContext): FastifyPluginAsync {
     app.post('/authserver/refresh', { config: LOOSE_LIMIT }, async (req) => {
       const body = parse(refreshBody, req.body);
       const session = await findSession(db, body.accessToken, body.clientToken || undefined);
-      if (!session) throw forbidden(INVALID_TOKEN);
+      // A refresh would keep an admin session alive forever.
+      if (!session || session.clientToken === ADMIN_CLIENT_TOKEN) throw forbidden(INVALID_TOKEN);
       if (body.selectedProfile && undashed(body.selectedProfile.id) !== undashed(session.user.id)) {
         throw forbidden('Профиль не принадлежит этому аккаунту.');
       }

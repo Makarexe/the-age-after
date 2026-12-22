@@ -1,8 +1,11 @@
 import { escapeHtml } from '../lib/html.js';
 
-/** Single-page admin panel. All user data is inserted with textContent, never innerHTML. */
-export function adminPage(serverName: string): string {
-  return `<!doctype html>
+/**
+ * Single-page admin panel. All user data is inserted with textContent, never innerHTML.
+ * Without `adminName` (no valid admin session) only the login form is sent.
+ */
+export function adminPage(serverName: string, nonce: string, adminName?: string): string {
+  const head = `<!doctype html>
 <html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex"><title>Админка — ${escapeHtml(serverName)}</title>
 <style>
@@ -27,48 +30,57 @@ textarea{min-height:120px;resize:vertical}
 #login{max-width:380px;margin:12vh auto}#err{color:var(--bad);min-height:1.4em}
 h3{margin:0 0 12px}.scroll{overflow-x:auto}.pre{white-space:pre-wrap}
 .badge{display:inline-block;margin-left:6px;min-width:18px;padding:0 6px;border-radius:99px;background:var(--bad);color:#fff;font-size:12px;font-weight:600;text-align:center}.badge:empty{display:none}
-</style></head><body>
-<div id="login" class="card" hidden>
+</style></head><body>`;
+  if (!adminName) return `${head}
+<div id="login" class="card">
   <b style="color:var(--accent)">${escapeHtml(serverName)}</b><h2 style="margin:6px 0 14px">Вход в админку</h2>
-  <form id="lf"><label>Ник или почта<input name="login" required autocomplete="username"></label>
+  <form id="lf" method="post"><label>Ник или почта<input name="login" required autocomplete="username"></label>
   <label>Пароль<input name="password" type="password" required autocomplete="current-password"></label>
   <button class="a p" style="width:100%;padding:10px">Войти</button></form><p id="err"></p>
 </div>
-<div id="app" hidden>
+<script nonce="${nonce}">
+(() => {
+  const api = (path, init) => fetch('/admin/api' + path, init);
+  // A link from a mail doesn't carry a SameSite=Strict cookie; a reload from this page does.
+  if (!location.search) api('/me').then((r) => { if (r.ok) location.replace('/admin?in'); });
+  document.querySelector('#lf').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const err = document.querySelector('#err'); err.textContent = '';
+    const f = new FormData(e.target);
+    const res = await api('/login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ login: f.get('login'), password: f.get('password') }) });
+    if (res.ok) return location.replace('/admin?in');
+    err.textContent = (await res.json().catch(() => ({}))).errorMessage || ('Ошибка ' + res.status);
+  });
+})();
+</script></body></html>`;
+  return `${head}
+<div id="app">
 <header><b>${escapeHtml(serverName)}</b>
 <nav id="tabs"><button data-t="pending">На рассмотрении<span class="badge" id="badge"></span></button><button data-t="users">Игроки</button><button data-t="news">Новости</button><button data-t="audit">Журнал</button></nav>
-<span class="sp"></span><span class="muted" id="me"></span><button class="a" id="logout">Выйти</button></header>
+<span class="sp"></span><span class="muted">${escapeHtml(adminName)}</span><button class="a" id="logout">Выйти</button></header>
 <main id="view"></main></div>
-<script>
+<script nonce="${nonce}">
 (() => {
   const STATUS = {pending_email:'ждёт почту',pending_approval:'ждёт одобрения',active:'активен',rejected:'отклонён',banned:'забанен',deactivated:'деактивирован'};
   const BS = {none:'квента: нет',pending:'квента: на рассмотрении',approved:'квента: одобрена',rejected:'квента: отклонена'};
   const ACTION = {approve:'Одобрить',reject:'Отклонить',ban:'Бан',unban:'Разбан',delete:'Удалить',deactivate:'Деактивировать',activate:'Активировать'};
   const AUDIT = {approve:'одобрил',reject:'отклонил',ban:'забанил',unban:'разбанил',delete:'удалил',news_create:'добавил новость',news_delete:'удалил новость',backstory_edit:'изменил квенту',backstory_approve:'одобрил квенту',backstory_reject:'отклонил квенту',discord_edit:'изменил Discord ID',reset_link:'создал ссылку сброса пароля',deactivate:'деактивировал',activate:'активировал'};
   const ALLOWED = {approve:['pending_email','pending_approval','rejected'],reject:['pending_email','pending_approval'],ban:['pending_email','pending_approval','active','rejected','deactivated'],unban:['banned'],delete:['pending_email','pending_approval','rejected'],deactivate:['active'],activate:['deactivated']};
-  let token = sessionStorage.getItem('adminToken');
   let tab = 'pending';
   const $ = (s) => document.querySelector(s);
   const el = (tag, props = {}, ...kids) => { const e = document.createElement(tag); for (const [k, v] of Object.entries(props)) { if (k === 'class') e.className = v; else if (k.startsWith('on')) e.addEventListener(k.slice(2), v); else e[k] = v; } for (const c of kids) if (c != null) e.append(c); return e; };
   const fmt = (iso) => iso ? new Date(iso).toLocaleString('ru-RU', {dateStyle:'short', timeStyle:'short'}) : '—';
 
+  const toLogin = () => location.replace('/admin?in');
   async function api(method, path, body) {
-    const res = await fetch('/admin/api' + path, { method, headers: { ...(token ? { Authorization: 'Bearer ' + token } : {}), ...(body ? { 'Content-Type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined });
-    if (res.status === 401) { logout(); throw new Error('Сессия истекла, войдите снова.'); }
+    const res = await fetch('/admin/api' + path, { method, headers: { 'X-Admin': '1', ...(body ? { 'Content-Type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined });
+    if (res.status === 401) { toLogin(); throw new Error('Сессия истекла, войдите снова.'); }
     if (res.status === 204) return null;
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw new Error(data.errorMessage || ('Ошибка ' + res.status));
     return data;
   }
-  function logout() { token = null; sessionStorage.removeItem('adminToken'); $('#app').hidden = true; $('#login').hidden = false; }
-
-  $('#lf').addEventListener('submit', async (e) => {
-    e.preventDefault(); $('#err').textContent = '';
-    const f = new FormData(e.target);
-    try { const r = await api('POST', '/login', { login: f.get('login'), password: f.get('password') }); token = r.token; sessionStorage.setItem('adminToken', token); start(r.username); }
-    catch (err) { $('#err').textContent = err.message; }
-  });
-  $('#logout').addEventListener('click', async () => { try { await api('POST', '/logout'); } catch {} logout(); });
+  $('#logout').addEventListener('click', async () => { try { await api('POST', '/logout'); } catch {} toLogin(); });
   $('#tabs').addEventListener('click', (e) => { const t = e.target.dataset.t; if (t) { tab = t; render(); } });
 
   // Everything an admin still has to decide on: new accounts and (re)submitted backstories.
@@ -81,7 +93,7 @@ h3{margin:0 0 12px}.scroll{overflow-x:auto}.pre{white-space:pre-wrap}
     document.title = (n ? '(' + n + ') ' : '') + 'Админка';
   }
   // Keeps the counter fresh without re-rendering, so nothing typed on the page is lost.
-  setInterval(() => { if (token) api('GET', '/users').then(showCount).catch(() => {}); }, 60000);
+  setInterval(() => { api('GET', '/users').then(showCount).catch(() => {}); }, 60000);
 
   function backstoryCard(u) {
     const pics = el('div', {});
@@ -95,8 +107,6 @@ h3{margin:0 0 12px}.scroll{overflow-x:auto}.pre{white-space:pre-wrap}
         el('button', { class: 'a d', textContent: 'Отклонить квенту', onclick: () => review(u, 'reject') })));
   }
 
-  function start(name) { $('#login').hidden = true; $('#app').hidden = false; $('#me').textContent = name; render(); }
-
   async function act(u, action) {
     let reason;
     if (action === 'ban' || action === 'reject') { reason = prompt(ACTION[action] + ' ' + u.username + '. Причина (необязательно):'); if (reason === null) return; }
@@ -105,15 +115,10 @@ h3{margin:0 0 12px}.scroll{overflow-x:auto}.pre{white-space:pre-wrap}
     try { await api('POST', '/users/' + u.id + '/' + action, { reason: reason || undefined }); render(); } catch (err) { alert(err.message); }
   }
 
+  // The session cookie goes along with the image request by itself.
   async function thumb(id) {
-    const img = el('img', { style: 'height:90px;margin:4px;border-radius:6px;border:1px solid var(--border);cursor:zoom-in', alt: 'Фото к квенте' });
-    try {
-      const res = await fetch('/admin/api/images/' + id, { headers: { Authorization: 'Bearer ' + token } });
-      if (!res.ok) throw new Error();
-      const url = URL.createObjectURL(await res.blob());
-      img.src = url; img.onclick = () => window.open(url, '_blank');
-    } catch { img.alt = 'не загрузилось'; }
-    return img;
+    const src = '/admin/api/images/' + id;
+    return el('img', { src, style: 'height:90px;margin:4px;border-radius:6px;border:1px solid var(--border);cursor:zoom-in', alt: 'Фото к квенте', onclick: () => window.open(src, '_blank') });
   }
   async function review(u, decision) {
     let reason;
@@ -136,7 +141,7 @@ h3{margin:0 0 12px}.scroll{overflow-x:auto}.pre{white-space:pre-wrap}
       const save = el('button', { class: 'a p', textContent: 'Сохранить квенту', onclick: async () => { try { u.backstory = (await api('PUT', '/users/' + u.id + '/backstory', { backstory: ta.value })).backstory; alert('Сохранено.'); } catch (err) { alert(err.message); } } });
       const dc = el('input', { value: u.discordId || '', placeholder: 'Discord ID (17–20 цифр)', maxLength: 20, inputMode: 'numeric' });
       const dcSave = el('button', { class: 'a', textContent: 'Сохранить Discord ID', onclick: async () => { try { u.discordId = (await api('PUT', '/users/' + u.id + '/discord', { discordId: dc.value })).discordId; alert('Сохранено.'); render(); } catch (err) { alert(err.message); } } });
-      const resetBtn = el('button', { class: 'a', textContent: 'Ссылка для сброса пароля', onclick: async () => { try { const { url } = await api('POST', '/users/' + u.id + '/reset-link'); try { await navigator.clipboard.writeText(url); } catch {} prompt('Ссылка для ' + u.username + ' (действует 1 час, скопирована). Отправьте её игроку:', url); } catch (err) { alert(err.message); } } });
+      const resetBtn = u.isAdmin ? null : el('button', { class: 'a', textContent: 'Ссылка для сброса пароля', onclick: async () => { try { const { url } = await api('POST', '/users/' + u.id + '/reset-link'); try { await navigator.clipboard.writeText(url); } catch {} prompt('Ссылка для ' + u.username + ' (действует 1 час, скопирована). Отправьте её игроку:', url); } catch (err) { alert(err.message); } } });
       const pics = el('div', {}); let loaded = false;
       const rev = u.backstoryStatus === 'none' ? null : el('div', { class: 'acts' },
         el('button', { class: 'a p', textContent: 'Одобрить квенту', disabled: u.backstoryStatus === 'approved', onclick: () => review(u, 'approve') }),
@@ -194,7 +199,7 @@ h3{margin:0 0 12px}.scroll{overflow-x:auto}.pre{white-space:pre-wrap}
     } catch (err) { view.replaceChildren(el('p', { id: 'err', textContent: err.message })); }
   }
 
-  if (token) api('GET', '/me').then((r) => start(r.username)).catch(() => logout()); else logout();
+  render();
 })();
 </script></body></html>`;
 }

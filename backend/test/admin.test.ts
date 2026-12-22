@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { authenticate, createActivePlayer, createAdmin, createTestApp, register, type TestApp } from './helpers.js';
+import { adminCookie, authenticate, createActivePlayer, createAdmin, createTestApp, register, type TestApp } from './helpers.js';
 
 let t: TestApp;
 let adminToken: string;
@@ -83,7 +83,7 @@ describe('admin panel', () => {
   });
 
   it('logout revokes the admin token', async () => {
-    const token = (await t.app.inject({ method: 'POST', url: '/admin/api/login', payload: { login: 'admin', password: 'adminpass123' } })).json().token;
+    const token = adminCookie(await t.app.inject({ method: 'POST', url: '/admin/api/login', payload: { login: 'admin', password: 'adminpass123' } }));
     expect((await t.app.inject({ method: 'POST', url: '/admin/api/logout', headers: auth(token) })).statusCode).toBe(204);
     expect((await t.app.inject({ method: 'GET', url: '/admin/api/me', headers: auth(token) })).statusCode).toBe(401);
   });
