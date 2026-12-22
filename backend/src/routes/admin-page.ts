@@ -56,7 +56,7 @@ h3{margin:0 0 12px}.scroll{overflow-x:auto}.pre{white-space:pre-wrap}
   return `${head}
 <div id="app">
 <header><b>${escapeHtml(serverName)}</b>
-<nav id="tabs"><button data-t="pending">На рассмотрении<span class="badge" id="badge"></span></button><button data-t="users">Игроки</button><button data-t="news">Новости</button><button data-t="audit">Журнал</button></nav>
+<nav id="tabs"><button data-t="pending">На рассмотрении<span class="badge" id="badge"></span></button><button data-t="users">Игроки<span id="n-users"></span></button><button data-t="off">Деактивированные<span id="n-off"></span></button><button data-t="news">Новости</button><button data-t="audit">Журнал</button></nav>
 <span class="sp"></span><span class="muted">${escapeHtml(adminName)}</span><button class="a" id="logout">Выйти</button></header>
 <main id="view"></main></div>
 <script nonce="${nonce}">
@@ -81,13 +81,18 @@ h3{margin:0 0 12px}.scroll{overflow-x:auto}.pre{white-space:pre-wrap}
     return data;
   }
   $('#logout').addEventListener('click', async () => { try { await api('POST', '/logout'); } catch {} toLogin(); });
-  $('#tabs').addEventListener('click', (e) => { const t = e.target.dataset.t; if (t) { tab = t; render(); } });
+  $('#tabs').addEventListener('click', (e) => { const t = e.target.closest('button')?.dataset.t; if (t) { tab = t; render(); } });
 
   // Everything an admin still has to decide on: new accounts and (re)submitted backstories.
   const waitingAccounts = (all) => all.filter((u) => u.status === 'pending_approval');
   const waitingBackstories = (all) => all.filter((u) => u.status === 'active' && !u.isAdmin && u.backstoryStatus === 'pending');
   const waitingReturns = (all) => all.filter((u) => u.status === 'deactivated' && u.reactivationRequestedAt);
+  // A deactivated account is not a player of the server: it has its own tab and is left out of the players count.
+  const activePlayers = (all) => all.filter((u) => u.status === 'active');
+  const deactivated = (all) => all.filter((u) => u.status === 'deactivated');
   function showCount(all) {
+    $('#n-users').textContent = ' (' + activePlayers(all).length + ')';
+    $('#n-off').textContent = ' (' + deactivated(all).length + ')';
     const n = waitingAccounts(all).length + waitingBackstories(all).length + waitingReturns(all).length;
     $('#badge').textContent = n || '';
     document.title = (n ? '(' + n + ') ' : '') + 'Админка';
@@ -150,7 +155,7 @@ h3{margin:0 0 12px}.scroll{overflow-x:auto}.pre{white-space:pre-wrap}
       const toggle = el('button', { class: 'a', textContent: u.backstory ? 'Квента' : 'Квента (пусто)', onclick: () => { detail.hidden = !detail.hidden; if (!detail.hidden && !loaded) { loaded = true; for (const id of u.images) thumb(id).then((i) => pics.append(i)); } } });
       const main = el('tr', {},
         el('td', {}, el('div', { textContent: u.username + (u.isAdmin ? ' ★' : '') }), el('div', { class: 'muted', textContent: u.email }), u.discordId ? el('div', { class: 'muted', textContent: 'Discord: ' + u.discordId }) : null),
-        el('td', {}, el('span', { class: 'st ' + u.status, textContent: STATUS[u.status] || u.status }), u.statusReason ? el('div', { class: 'muted', textContent: u.statusReason }) : null, el('div', { class: 'muted', textContent: BS[u.backstoryStatus] })),
+        el('td', {}, el('span', { class: 'st ' + u.status, textContent: STATUS[u.status] || u.status }), u.statusReason ? el('div', { class: 'muted', textContent: u.statusReason }) : null, u.reactivationRequestedAt ? el('div', { class: 'muted', textContent: 'просит активацию' }) : null, el('div', { class: 'muted', textContent: BS[u.backstoryStatus] })),
         el('td', { class: 'muted', textContent: fmt(u.createdAt) }),
         el('td', { class: 'muted', textContent: fmt(u.lastSeenAt) }),
         el('td', {}, el('div', { class: 'acts' }, toggle, ...Object.keys(ACTION).filter((a) => ALLOWED[a].includes(u.status) && !u.isAdmin).map((a) =>
@@ -167,7 +172,7 @@ h3{margin:0 0 12px}.scroll{overflow-x:auto}.pre{white-space:pre-wrap}
     try {
       const all = await api('GET', '/users');
       showCount(all);
-      if (tab === 'pending' || tab === 'users') {
+      if (tab === 'pending' || tab === 'users' || tab === 'off') {
         if (tab === 'pending') {
           const waiting = waitingAccounts(all);
           const quests = waitingBackstories(all);
@@ -179,8 +184,17 @@ h3{margin:0 0 12px}.scroll{overflow-x:auto}.pre{white-space:pre-wrap}
             el('h3', { textContent: 'Квенты на проверке (' + quests.length + ')' }),
             ...(quests.length ? quests.map(backstoryCard) : [el('div', { class: 'card muted', textContent: 'Квент на проверке нет.' })]),
             el('div', { class: 'card' }, el('h3', { textContent: 'Не подтвердили почту (' + noMail.length + ')' }), usersTable(noMail, 'Таких нет.')));
+        } else if (tab === 'users') {
+          const players = activePlayers(all);
+          // Waiting, rejected and banned accounts still need a place to be managed from.
+          const rest = all.filter((u) => u.status !== 'active' && u.status !== 'deactivated');
+          view.replaceChildren(
+            el('div', { class: 'card' }, el('h3', { textContent: 'Активные игроки (' + players.length + ')' }), usersTable(players, 'Пока никого.')),
+            ...(rest.length ? [el('div', { class: 'card' }, el('h3', { textContent: 'Остальные аккаунты (' + rest.length + ')' }), usersTable(rest, ''))] : []));
         } else {
-          view.replaceChildren(el('div', { class: 'card' }, el('h3', { textContent: 'Все игроки (' + all.length + ')' }), usersTable(all, 'Пока никого.')));
+          // Those asking to come back go first.
+          const off = deactivated(all).sort((a, b) => !!b.reactivationRequestedAt - !!a.reactivationRequestedAt);
+          view.replaceChildren(el('div', { class: 'card' }, el('h3', { textContent: 'Деактивированные (' + off.length + ')' }), usersTable(off, 'Деактивированных аккаунтов нет.')));
         }
       } else if (tab === 'news') {
         const list = await api('GET', '/news');
