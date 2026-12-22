@@ -37,6 +37,14 @@ export function adminNewApplicationMail(c: Ctx, to: string, username: string, em
   };
 }
 
+export function adminReactivationMail(c: Ctx, to: string, username: string): Mail {
+  return {
+    to,
+    subject: `${c.serverName}: ${username} просит активировать аккаунт`,
+    text: `Деактивированный игрок ${username} хочет вернуться.\n\nАктивировать: ${c.publicUrl}/admin`,
+  };
+}
+
 export function approvedMail(c: Ctx, to: string, username: string): Mail {
   return {
     to,

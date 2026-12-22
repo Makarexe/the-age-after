@@ -41,11 +41,11 @@ h3{margin:0 0 12px}.scroll{overflow-x:auto}.pre{white-space:pre-wrap}
 <main id="view"></main></div>
 <script>
 (() => {
-  const STATUS = {pending_email:'ждёт почту',pending_approval:'ждёт одобрения',active:'активен',rejected:'отклонён',banned:'забанен'};
+  const STATUS = {pending_email:'ждёт почту',pending_approval:'ждёт одобрения',active:'активен',rejected:'отклонён',banned:'забанен',deactivated:'деактивирован'};
   const BS = {none:'квента: нет',pending:'квента: на рассмотрении',approved:'квента: одобрена',rejected:'квента: отклонена'};
-  const ACTION = {approve:'Одобрить',reject:'Отклонить',ban:'Бан',unban:'Разбан',delete:'Удалить'};
-  const AUDIT = {approve:'одобрил',reject:'отклонил',ban:'забанил',unban:'разбанил',delete:'удалил',news_create:'добавил новость',news_delete:'удалил новость',backstory_edit:'изменил квенту',backstory_approve:'одобрил квенту',backstory_reject:'отклонил квенту',discord_edit:'изменил Discord ID',reset_link:'создал ссылку сброса пароля'};
-  const ALLOWED = {approve:['pending_email','pending_approval','rejected'],reject:['pending_email','pending_approval'],ban:['pending_email','pending_approval','active','rejected'],unban:['banned'],delete:['pending_email','pending_approval','rejected']};
+  const ACTION = {approve:'Одобрить',reject:'Отклонить',ban:'Бан',unban:'Разбан',delete:'Удалить',deactivate:'Деактивировать',activate:'Активировать'};
+  const AUDIT = {approve:'одобрил',reject:'отклонил',ban:'забанил',unban:'разбанил',delete:'удалил',news_create:'добавил новость',news_delete:'удалил новость',backstory_edit:'изменил квенту',backstory_approve:'одобрил квенту',backstory_reject:'отклонил квенту',discord_edit:'изменил Discord ID',reset_link:'создал ссылку сброса пароля',deactivate:'деактивировал',activate:'активировал'};
+  const ALLOWED = {approve:['pending_email','pending_approval','rejected'],reject:['pending_email','pending_approval'],ban:['pending_email','pending_approval','active','rejected','deactivated'],unban:['banned'],delete:['pending_email','pending_approval','rejected'],deactivate:['active'],activate:['deactivated']};
   let token = sessionStorage.getItem('adminToken');
   let tab = 'pending';
   const $ = (s) => document.querySelector(s);
@@ -74,8 +74,9 @@ h3{margin:0 0 12px}.scroll{overflow-x:auto}.pre{white-space:pre-wrap}
   // Everything an admin still has to decide on: new accounts and (re)submitted backstories.
   const waitingAccounts = (all) => all.filter((u) => u.status === 'pending_approval');
   const waitingBackstories = (all) => all.filter((u) => u.status === 'active' && !u.isAdmin && u.backstoryStatus === 'pending');
+  const waitingReturns = (all) => all.filter((u) => u.status === 'deactivated' && u.reactivationRequestedAt);
   function showCount(all) {
-    const n = waitingAccounts(all).length + waitingBackstories(all).length;
+    const n = waitingAccounts(all).length + waitingBackstories(all).length + waitingReturns(all).length;
     $('#badge').textContent = n || '';
     document.title = (n ? '(' + n + ') ' : '') + 'Админка';
   }
@@ -100,6 +101,7 @@ h3{margin:0 0 12px}.scroll{overflow-x:auto}.pre{white-space:pre-wrap}
     let reason;
     if (action === 'ban' || action === 'reject') { reason = prompt(ACTION[action] + ' ' + u.username + '. Причина (необязательно):'); if (reason === null) return; }
     else if (action === 'delete' && !confirm('Удалить заявку ' + u.username + '? Ник освободится.')) return;
+    else if (action === 'deactivate' && !confirm('Деактивировать ' + u.username + '? Зайти на сервер не получится, пока вы не активируете аккаунт. Данные сохранятся.')) return;
     try { await api('POST', '/users/' + u.id + '/' + action, { reason: reason || undefined }); render(); } catch (err) { alert(err.message); }
   }
 
@@ -119,6 +121,14 @@ h3{margin:0 0 12px}.scroll{overflow-x:auto}.pre{white-space:pre-wrap}
     try { await api('POST', '/users/' + u.id + '/backstory-review', { decision, reason }); render(); } catch (err) { alert(err.message); }
   }
 
+  function returnCard(u) {
+    return el('div', { class: 'card' },
+      el('h3', { textContent: u.username }),
+      el('div', { class: 'muted', textContent: u.email + (u.discordId ? ' · Discord: ' + u.discordId : '') }),
+      el('p', { class: 'muted', textContent: 'Просит активацию с ' + fmt(u.reactivationRequestedAt) + ' · последний вход: ' + fmt(u.lastSeenAt) }),
+      el('button', { class: 'a p', textContent: 'Окей', onclick: () => act(u, 'activate') }));
+  }
+
   function usersTable(list, empty) {
     if (!list.length) return el('p', { class: 'muted', textContent: empty });
     const rows = list.flatMap((u) => {
@@ -131,18 +141,19 @@ h3{margin:0 0 12px}.scroll{overflow-x:auto}.pre{white-space:pre-wrap}
       const rev = u.backstoryStatus === 'none' ? null : el('div', { class: 'acts' },
         el('button', { class: 'a p', textContent: 'Одобрить квенту', disabled: u.backstoryStatus === 'approved', onclick: () => review(u, 'approve') }),
         el('button', { class: 'a d', textContent: 'Отклонить квенту', onclick: () => review(u, 'reject') }));
-      const detail = el('tr', { hidden: true }, el('td', { colSpan: 4 }, el('div', { class: 'muted', textContent: 'Квента ' + u.username + ' — ' + BS[u.backstoryStatus] + (u.backstoryReview ? ' (' + u.backstoryReview + ')' : '') }), ta, save, el('div', { class: 'muted', textContent: 'Discord ID' }), dc, dcSave, el('div', {}, resetBtn), pics, rev));
+      const detail = el('tr', { hidden: true }, el('td', { colSpan: 5 }, el('div', { class: 'muted', textContent: 'Квента ' + u.username + ' — ' + BS[u.backstoryStatus] + (u.backstoryReview ? ' (' + u.backstoryReview + ')' : '') }), ta, save, el('div', { class: 'muted', textContent: 'Discord ID' }), dc, dcSave, el('div', {}, resetBtn), pics, rev));
       const toggle = el('button', { class: 'a', textContent: u.backstory ? 'Квента' : 'Квента (пусто)', onclick: () => { detail.hidden = !detail.hidden; if (!detail.hidden && !loaded) { loaded = true; for (const id of u.images) thumb(id).then((i) => pics.append(i)); } } });
       const main = el('tr', {},
         el('td', {}, el('div', { textContent: u.username + (u.isAdmin ? ' ★' : '') }), el('div', { class: 'muted', textContent: u.email }), u.discordId ? el('div', { class: 'muted', textContent: 'Discord: ' + u.discordId }) : null),
         el('td', {}, el('span', { class: 'st ' + u.status, textContent: STATUS[u.status] || u.status }), u.statusReason ? el('div', { class: 'muted', textContent: u.statusReason }) : null, el('div', { class: 'muted', textContent: BS[u.backstoryStatus] })),
         el('td', { class: 'muted', textContent: fmt(u.createdAt) }),
+        el('td', { class: 'muted', textContent: fmt(u.lastSeenAt) }),
         el('td', {}, el('div', { class: 'acts' }, toggle, ...Object.keys(ACTION).filter((a) => ALLOWED[a].includes(u.status) && !u.isAdmin).map((a) =>
-          el('button', { class: 'a' + (a === 'approve' || a === 'unban' ? ' p' : a === 'ban' || a === 'delete' ? ' d' : ''), textContent: ACTION[a], onclick: () => act(u, a) })))),
+          el('button', { class: 'a' + (a === 'approve' || a === 'unban' || a === 'activate' ? ' p' : a === 'ban' || a === 'delete' ? ' d' : ''), textContent: ACTION[a], onclick: () => act(u, a) })))),
       );
       return [main, detail];
     });
-    return el('div', { class: 'scroll' }, el('table', {}, el('thead', {}, el('tr', {}, ...['Игрок', 'Статус', 'Создан', ''].map((h) => el('th', { textContent: h })))), el('tbody', {}, ...rows)));
+    return el('div', { class: 'scroll' }, el('table', {}, el('thead', {}, el('tr', {}, ...['Игрок', 'Статус', 'Создан', 'Заходил', ''].map((h) => el('th', { textContent: h })))), el('tbody', {}, ...rows)));
   }
 
   async function render() {
@@ -156,7 +167,9 @@ h3{margin:0 0 12px}.scroll{overflow-x:auto}.pre{white-space:pre-wrap}
           const waiting = waitingAccounts(all);
           const quests = waitingBackstories(all);
           const noMail = all.filter((u) => u.status === 'pending_email');
+          const returns = waitingReturns(all);
           view.replaceChildren(
+            ...(returns.length ? [el('h3', { textContent: 'Просят активацию (' + returns.length + ')' }), ...returns.map(returnCard)] : []),
             el('div', { class: 'card' }, el('h3', { textContent: 'Новые аккаунты (' + waiting.length + ')' }), usersTable(waiting, 'Новых заявок нет.')),
             el('h3', { textContent: 'Квенты на проверке (' + quests.length + ')' }),
             ...(quests.length ? quests.map(backstoryCard) : [el('div', { class: 'card muted', textContent: 'Квент на проверке нет.' })]),

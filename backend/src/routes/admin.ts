@@ -23,15 +23,17 @@ const newsBody = z.object({
 
 const reviewBody = z.object({ decision: z.enum(['approve', 'reject']), reason: z.string().trim().max(500).optional() });
 
-type Action = 'approve' | 'reject' | 'ban' | 'unban' | 'delete';
+type Action = 'approve' | 'reject' | 'ban' | 'unban' | 'delete' | 'deactivate' | 'activate';
 
 /** Which statuses each action may start from. */
 const ALLOWED_FROM: Record<Action, UserStatus[]> = {
   approve: ['pending_email', 'pending_approval', 'rejected'],
   reject: ['pending_email', 'pending_approval'],
-  ban: ['pending_email', 'pending_approval', 'active', 'rejected'],
+  ban: ['pending_email', 'pending_approval', 'active', 'rejected', 'deactivated'],
   unban: ['banned'],
   delete: ['pending_email', 'pending_approval', 'rejected'],
+  deactivate: ['active'],
+  activate: ['deactivated'],
 };
 
 function userRow(u: User, images: number[] = []) {
@@ -50,6 +52,8 @@ function userRow(u: User, images: number[] = []) {
     createdAt: u.createdAt.toISOString(),
     emailVerifiedAt: u.emailVerifiedAt?.toISOString() ?? null,
     approvedAt: u.approvedAt?.toISOString() ?? null,
+    lastSeenAt: u.lastSeenAt?.toISOString() ?? null,
+    reactivationRequestedAt: u.reactivationRequestedAt?.toISOString() ?? null,
   };
 }
 
@@ -123,6 +127,7 @@ export function adminRoutes(ctx: AppContext): FastifyPluginAsync {
         throw badRequest('Это действие недоступно для аккаунта в текущем статусе.');
       }
       if (target.id === admin.id) throw badRequest('Нельзя применить это к своему аккаунту.');
+      if (act === 'deactivate' && target.isAdmin) throw badRequest('Администратора нельзя деактивировать.');
 
       if (act === 'delete') {
         await audit(admin.id, 'delete', target, { email: target.email, status: target.status });
@@ -132,13 +137,15 @@ export function adminRoutes(ctx: AppContext): FastifyPluginAsync {
 
       const now = new Date();
       const patch: Partial<typeof users.$inferInsert> =
-        act === 'approve' || act === 'unban'
+        act === 'approve' || act === 'unban' || act === 'activate'
           ? { status: 'active', statusReason: null, ...(act === 'approve' ? { approvedAt: now } : {}) }
-          : { status: act === 'ban' ? 'banned' : 'rejected', statusReason: reason || null };
+          : { status: act === 'ban' ? 'banned' : act === 'reject' ? 'rejected' : 'deactivated', statusReason: reason || null };
+      // A request answers one deactivation only.
+      patch.reactivationRequestedAt = null;
       const [updated] = await db.update(users).set(patch).where(eq(users.id, target.id)).returning();
-      if (act === 'ban' || act === 'reject') await revokeAllTokens(db, target.id);
+      if (act === 'ban' || act === 'reject' || act === 'deactivate') await revokeAllTokens(db, target.id);
       await audit(admin.id, act, target, reason ? { reason } : {});
-      if (act === 'approve') void sendSafely(ctx, req.log, approvedMail(config, target.email, target.username));
+      if (act === 'approve' || act === 'activate') void sendSafely(ctx, req.log, approvedMail(config, target.email, target.username));
       return userRow(updated!);
     });
 

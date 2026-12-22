@@ -1,5 +1,5 @@
 import { playBlock } from '../services/backstory.js';
-import { sql } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import type { FastifyPluginAsync } from 'fastify';
 import { z } from 'zod';
 import type { AppContext } from '../context.js';
@@ -152,12 +152,16 @@ export function yggdrasilRoutes(ctx: AppContext): FastifyPluginAsync {
       const body = parse(joinBody, req.body);
       const session = await findSession(db, body.accessToken);
       if (!session || undashed(body.selectedProfile) !== undashed(session.user.id)) {
+        // A game started before the deactivation: say why instead of "invalid token".
+        const owner = session ? undefined : await findUserById(db, body.selectedProfile);
+        if (owner?.status === 'deactivated') throw forbidden(STATUS_MESSAGES.deactivated);
         throw forbidden(INVALID_TOKEN);
       }
       // The client shows this text on the disconnect screen.
       const block = playBlock(session.user);
       if (block) throw forbidden(block);
       joins.add(body.serverId, session.user.id, session.user.username, req.ip);
+      await db.update(users).set({ lastSeenAt: new Date() }).where(eq(users.id, session.user.id));
       return reply.status(204).send();
     });
 

@@ -25,6 +25,7 @@ export function installMock() {
     register: async () => ({ status: 'pending_email', mailSent: true }),
     resendVerification: () => undefined,
     forgotPassword: () => undefined,
+    requestActivation: () => undefined,
     me: () => me,
     getNews: () => [
       { id: 2, title: 'Сервер обновлён до сборки 2026.10.09', body: 'Добавили Create: Steam & Rails и поправили конфиги JEI.\nЛаунчер сам всё скачает.', createdAt: new Date().toISOString() },

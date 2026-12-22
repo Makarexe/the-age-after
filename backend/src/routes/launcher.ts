@@ -1,14 +1,14 @@
-import { desc, eq } from 'drizzle-orm';
+import { and, desc, eq, isNull } from 'drizzle-orm';
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import type { AppContext } from '../context.js';
 import { news, skins, users, type User } from '../db/schema.js';
 import { addImage, deleteImage, imageList, resubmit } from '../services/backstory.js';
 import { offlineUuid, sha256Hex, undashed } from '../lib/crypto.js';
-import { badRequest, conflict, forbidden, notFound, unauthorized } from '../lib/errors.js';
+import { badRequest, conflict, forbidden, INVALID_CREDENTIALS, notFound, unauthorized } from '../lib/errors.js';
 import { isValidSkinSize, readPngSize } from '../lib/png.js';
 import { parse } from '../lib/validate.js';
-import { resetPasswordMail } from '../services/mails.js';
+import { adminReactivationMail, resetPasswordMail } from '../services/mails.js';
 import { hashPassword, verifyPassword } from '../services/passwords.js';
 import { textureUrl } from '../services/profile.js';
 import { notifyAdminAboutApplication, sendSafely, sendVerification } from '../services/registration.js';
@@ -32,6 +32,7 @@ const emailSchema = z
 const loginSchema = z.object({ login: z.string().trim().min(1, 'Укажите ник или почту.').max(254) });
 
 const registerBody = z.object({ username: usernameSchema, email: emailSchema, password: passwordSchema });
+const activationBody = z.object({ login: z.string().trim().min(1).max(254), password: z.string().min(1).max(256) });
 const resetBody = z.object({ token: z.string().min(1).max(128), password: passwordSchema });
 const changePasswordBody = z.object({ oldPassword: z.string().min(1).max(256), newPassword: passwordSchema });
 const imageBody = z.object({ data: z.string({ error: 'Нет файла.' }).min(1).max(3 * 1024 * 1024) });
@@ -145,6 +146,25 @@ export function launcherRoutes(ctx: AppContext): FastifyPluginAsync {
         return reply.status(204).send();
       },
     );
+
+    // A deactivated player has no session, so the password is the proof.
+    app.post('/request-activation', { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } }, async (req, reply) => {
+      const body = parse(activationBody, req.body);
+      const user = await findUserByLogin(db, body.login);
+      const ok = await verifyPassword(user?.passwordHash, body.password);
+      if (!user || !ok) throw forbidden(INVALID_CREDENTIALS);
+      if (user.status !== 'deactivated') throw badRequest('Этот аккаунт не деактивирован.');
+      // Only the first press writes and notifies.
+      const [first] = await db
+        .update(users)
+        .set({ reactivationRequestedAt: new Date() })
+        .where(and(eq(users.id, user.id), isNull(users.reactivationRequestedAt)))
+        .returning({ id: users.id });
+      if (first && config.adminNotifyEmail) {
+        void sendSafely(ctx, req.log, adminReactivationMail(config, config.adminNotifyEmail, user.username));
+      }
+      return reply.status(204).send();
+    });
 
     app.post(
       '/forgot-password',
